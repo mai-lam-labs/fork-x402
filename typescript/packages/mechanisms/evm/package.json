@@ -153,6 +153,36 @@
         "default": "./dist/cjs/upto/facilitator/index.js"
       }
     },
+    "./split/client": {
+      "import": {
+        "types": "./dist/esm/split/client/index.d.mts",
+        "default": "./dist/esm/split/client/index.mjs"
+      },
+      "require": {
+        "types": "./dist/cjs/split/client/index.d.ts",
+        "default": "./dist/cjs/split/client/index.js"
+      }
+    },
+    "./split/server": {
+      "import": {
+        "types": "./dist/esm/split/server/index.d.mts",
+        "default": "./dist/esm/split/server/index.mjs"
+      },
+      "require": {
+        "types": "./dist/cjs/split/server/index.d.ts",
+        "default": "./dist/cjs/split/server/index.js"
+      }
+    },
+    "./split/facilitator": {
+      "import": {
+        "types": "./dist/esm/split/facilitator/index.d.mts",
+        "default": "./dist/esm/split/facilitator/index.mjs"
+      },
+      "require": {
+        "types": "./dist/cjs/split/facilitator/index.d.ts",
+        "default": "./dist/cjs/split/facilitator/index.js"
+      }
+    },
     "./batch-settlement": {
       "import": {
         "types": "./dist/esm/batch-settlement/index.d.mts",
