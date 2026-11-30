@@ -29,6 +29,28 @@ export type {
 } from "./types";
 export { isPermit2Payload, isEIP3009Payload } from "./types";
 
+// Split scheme client
+export {
+  SplitEvmScheme,
+  SPLIT_FORWARDER_ADDRESS,
+  SPLIT_FORWARDER_ADDRESSES,
+  SPLIT_SCHEME,
+  computeSplitNonce,
+  encodeSplitSettlement,
+  parseSplitRequirements,
+  resolveSplitForwarder,
+  splitForwarderAbi,
+} from "./split";
+
+// Split types
+export type {
+  SplitCommitment,
+  SplitExtra,
+  SplitPayload,
+  SplitAssetTransferMethod,
+  SplitTerms,
+} from "./split";
+
 // Upto scheme client
 export { UptoEvmScheme } from "./upto";
 
