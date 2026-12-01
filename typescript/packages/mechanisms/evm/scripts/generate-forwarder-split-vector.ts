@@ -13,13 +13,20 @@ import {
   splitTypes,
   type SplitCommitment,
   type SplitAssetTransferMethod,
+  type SplitPayload,
 } from "../src/split";
+import { getEvmChainId } from "../src/utils";
 
 const VECTOR_DIRECTORY = "../../../../../../vectors";
 const VRS_FILE = "erc3009-forwarder-split.json";
 const BYTES_FILE = "erc3009-forwarder-split.bytes.json";
 const SUBMITTER_FILE = "erc3009-forwarder-split.submitter.json";
 const INVALID_FILE = "erc3009-forwarder-split.invalid.json";
+/** Both copies of the EVM binding, relative to the root of the repository that contains this one. */
+const SPECIFICATION_FILES = [
+  "scheme_split_evm.md",
+  "forks/x402/specs/schemes/split/scheme_split_evm.md",
+];
 
 const PRIVATE_KEY = "0x00000000000000000000000000000000000000000000000000000000000a11ce" as const;
 const OTHER_PRIVATE_KEY =
@@ -626,6 +633,48 @@ async function buildInvalidVector(vrs: Awaited<ReturnType<typeof buildVector>>) 
 }
 
 /**
+ * Verifies the worked example of the EVM binding: the nonce its payload example shows is the
+ * commitment to the values of its requirement and payload examples.
+ *
+ * @param root - The directory that holds the specification
+ */
+async function checkSpecificationExample(root: string): Promise<void> {
+  for (const file of SPECIFICATION_FILES) {
+    const text = await readFile(resolve(root, file), "utf8");
+    // The examples are JSON with trailing comments.
+    const examples = [...text.matchAll(/```jsonc\n([\s\S]*?)```/g)].map(
+      ([, body]) => JSON.parse(body.replace(/\s+\/\/.*$/gm, "")) as Record<string, unknown>,
+    );
+    const requirements = examples.find(example => "payTo" in example) as
+      | PaymentRequirements
+      | undefined;
+    const payload = examples.find(example => "payload" in example)?.payload as
+      | SplitPayload
+      | undefined;
+    if (!requirements?.extra || !payload?.authorization) {
+      throw new Error(`${file}: the requirement and payload examples were not found`);
+    }
+    const { authorization } = payload;
+    const nonce = computeSplitNonce({
+      asset: requirements.asset as `0x${string}`,
+      from: authorization.from,
+      payTo: requirements.payTo as `0x${string}`,
+      amount: BigInt(requirements.amount),
+      feeRecipient: requirements.extra.feeRecipient as `0x${string}`,
+      feeAmount: BigInt(requirements.extra.feeAmount as string),
+      validAfter: BigInt(authorization.validAfter),
+      validBefore: BigInt(authorization.validBefore),
+      intentSalt: authorization.intentSalt,
+      chainId: BigInt(getEvmChainId(requirements.network)),
+      forwarder: requirements.extra.forwarder as `0x${string}`,
+    });
+    if (nonce !== authorization.nonce) {
+      throw new Error(`${file}: the example nonce is ${authorization.nonce}, expected ${nonce}`);
+    }
+  }
+}
+
+/**
  * Generates, or with `--check` verifies, the language-neutral vectors for the `split` scheme:
  * a valid `vrs` vector, a valid `bytes` vector, a valid vector with a zero fee recipient, and a
  * set of invalid cases.
@@ -633,6 +682,7 @@ async function buildInvalidVector(vrs: Awaited<ReturnType<typeof buildVector>>) 
 async function main(): Promise<void> {
   const root = resolve(process.cwd(), "../../../../../..");
   const check = process.argv.includes("--check");
+  if (check) await checkSpecificationExample(root);
   const deployment = JSON.parse(
     await readFile(resolve(root, "deployments/erc3009-forwarder-split.json"), "utf8"),
   ) as { deployment: { address: `0x${string}` } };
