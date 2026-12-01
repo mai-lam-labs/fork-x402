@@ -40,6 +40,8 @@ export {
   parseSplitRequirements,
   resolveSplitForwarder,
   splitForwarderAbi,
+  splitTypedData,
+  splitTypes,
 } from "./split";
 
 // Split types

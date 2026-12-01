@@ -265,8 +265,8 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
 
   /**
    * Waits for a settlement transaction and requires two events in its receipt: the forwarder's
-   * `Settled` for this payment, with amounts that pay the merchant at least its committed amount
-   * and add up to the total, and the token's ERC-3009 `AuthorizationUsed` for the payer and the
+   * `Settled` for this payment, paying out exactly the committed total with at most the committed
+   * fee, and the token's ERC-3009 `AuthorizationUsed` for the payer and the
    * nonce. A receipt that cannot be fetched is recorded as pending so a retry reconciles against
    * the same transaction.
    *
@@ -285,9 +285,9 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
     const { payer, terms, fields } = payment;
     // With a zero fee recipient the fee is paid to the caller, and `Settled` names that address.
     const paidFeeTo = (address: string): boolean =>
-      terms.feeReceiver === zeroAddress
+      terms.feeRecipient === zeroAddress
         ? this.signer.getAddresses().some(signer => getAddress(signer) === getAddress(address))
-        : getAddress(address) === terms.feeReceiver;
+        : getAddress(address) === terms.feeRecipient;
     return withPendingSettlementStore(
       this.pendingStore,
       pendingKey,
@@ -297,20 +297,19 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
           validateReceipt: receipt => {
             const nonce = computeSplitNonce(fields);
             const logs = [...(receipt.logs ?? [])];
-            const total = terms.merchantValue + terms.feeValue;
-            // A forwarder may pass part of the fee to the merchant, so `Settled` reports what was
-            // paid: at least the merchant's committed amount, and the total between the two.
+            // A forwarder may pass part of the fee to the merchant, so `Settled` reports the fee
+            // actually paid: at most the committed fee, out of exactly the committed total.
             const settled = parseEventLogs({ abi: splitForwarderAbi, eventName: "Settled", logs })
               .filter(log => getAddress(log.address) === terms.forwarder)
               .some(
                 ({ args }) =>
-                  getAddress(args.token) === terms.token &&
-                  getAddress(args.merchant) === terms.merchant &&
-                  paidFeeTo(args.feeReceiver) &&
+                  getAddress(args.asset) === terms.asset &&
+                  getAddress(args.payTo) === terms.payTo &&
+                  paidFeeTo(args.feeRecipient) &&
                   getAddress(args.from) === payer &&
                   args.nonce === nonce &&
-                  args.merchantValue >= terms.merchantValue &&
-                  args.merchantValue + args.feeValue === total,
+                  args.amount === terms.amount &&
+                  args.feeAmount <= terms.feeAmount,
               );
             const consumed = parseEventLogs({
               abi: authorizationUsedEventAbi,
@@ -318,7 +317,7 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
               logs,
             }).some(
               ({ address, args }) =>
-                getAddress(address) === terms.token &&
+                getAddress(address) === terms.asset &&
                 getAddress(args.authorizer) === payer &&
                 args.nonce === nonce,
             );
@@ -401,7 +400,7 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
     if (!this.schedule(requirements.network, terms)) {
       return fail(
         Errors.ErrUnsupportedAssetTransferMethod,
-        `"${terms.assetTransferMethod}" for ${terms.token} on ${requirements.network} is not supported`,
+        `"${terms.assetTransferMethod}" for ${terms.asset} on ${requirements.network} is not supported`,
       );
     }
 
@@ -410,7 +409,7 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
       return fail(Errors.ErrRecipientMismatch);
     }
     // Rule 7: the authorization is for exactly the total.
-    if (BigInt(authorization.value) !== terms.merchantValue + terms.feeValue) {
+    if (BigInt(authorization.value) !== terms.amount) {
       return fail(Errors.ErrAmountMismatch);
     }
     // Rule 8: the salt is a bytes32. Every value is valid, zero included.
@@ -418,12 +417,12 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
 
     // Rule 9: the nonce is the commitment to this split.
     const fields: SplitCommitment = {
-      token: terms.token,
+      asset: terms.asset,
       from: payer,
-      merchant: terms.merchant,
-      merchantValue: terms.merchantValue,
-      feeReceiver: terms.feeReceiver,
-      feeValue: terms.feeValue,
+      payTo: terms.payTo,
+      amount: terms.amount,
+      feeRecipient: terms.feeRecipient,
+      feeAmount: terms.feeAmount,
       validAfter: BigInt(authorization.validAfter),
       validBefore: BigInt(authorization.validBefore),
       intentSalt: authorization.intentSalt as Hex,
@@ -471,14 +470,14 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
     }
 
     // Rule 13: the fee is one this facilitator accepts.
-    if (terms.feeReceiver !== this.feeRecipient) {
+    if (terms.feeRecipient !== this.feeRecipient) {
       return fail(Errors.ErrFeeNotAccepted, `fee recipient must be ${this.feeRecipient}`);
     }
     const accepted = this.config.acceptFee
       ? await this.config.acceptFee(terms, requirements)
       : this.meetsSchedule(requirements.network, terms);
     if (!accepted) {
-      return fail(Errors.ErrFeeNotAccepted, `fee amount ${terms.feeValue} is not accepted`);
+      return fail(Errors.ErrFeeNotAccepted, `fee amount ${terms.feeAmount} is not accepted`);
     }
 
     // Rules 4, 6 and 12: chain state.
@@ -491,24 +490,24 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
           `the code at ${terms.forwarder} is not the expected forwarder code`,
         );
       }
-      const tokenCode = await this.signer.getCode({ address: terms.token });
+      const tokenCode = await this.signer.getCode({ address: terms.asset });
       if (!tokenCode || tokenCode === "0x") {
-        return fail(Errors.ErrRecipients, `asset ${terms.token} has no code`);
+        return fail(Errors.ErrRecipients, `asset ${terms.asset} has no code`);
       }
       const used = await this.signer.readContract({
-        address: terms.token,
+        address: terms.asset,
         abi: eip3009ABI,
         functionName: "authorizationState",
         args: [payer, computeSplitNonce(fields)],
       });
       if (used) return fail(Errors.ErrAuthorizationUsed);
       const balance = (await this.signer.readContract({
-        address: terms.token,
+        address: terms.asset,
         abi: eip3009ABI,
         functionName: "balanceOf",
         args: [payer],
       })) as bigint;
-      if (balance < terms.merchantValue + terms.feeValue) return fail(Errors.ErrInsufficientFunds);
+      if (balance < terms.amount) return fail(Errors.ErrInsufficientFunds);
       simulationCaller = this.signer.getAddresses()[0];
     } catch (error) {
       return fail(
@@ -545,7 +544,7 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
   private schedule(network: Network, terms: SplitTerms) {
     return findSplitFeeSchedule(
       this.config.assets[network],
-      terms.token,
+      terms.asset,
       terms.assetTransferMethod,
     );
   }
@@ -560,7 +559,8 @@ export class SplitEvmScheme implements SchemeNetworkFacilitator {
   private meetsSchedule(network: Network, terms: SplitTerms): boolean {
     const schedule = this.schedule(network, terms);
     return (
-      schedule !== undefined && terms.feeValue >= suggestedSplitFee(schedule, terms.merchantValue)
+      schedule !== undefined &&
+      terms.feeAmount >= suggestedSplitFee(schedule, terms.amount - terms.feeAmount)
     );
   }
 }
@@ -634,14 +634,14 @@ async function signatureProblem(
         name: terms.name,
         version: terms.version,
         chainId: Number(terms.chainId),
-        verifyingContract: terms.token,
+        verifyingContract: terms.asset,
       },
       types: receiveWithAuthorizationTypes,
       primaryType: "ReceiveWithAuthorization",
       message: {
         from: fields.from,
         to: fields.forwarder,
-        value: fields.merchantValue + fields.feeValue,
+        value: fields.amount,
         validAfter: fields.validAfter,
         validBefore: fields.validBefore,
         nonce: computeSplitNonce(fields),

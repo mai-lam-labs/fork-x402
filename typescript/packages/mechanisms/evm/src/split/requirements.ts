@@ -80,7 +80,7 @@ export function resolveSplitForwarder(forwarder: unknown): `0x${string}` {
 }
 
 /**
- * Validates a `split` payment requirement and expresses it in the terms the forwarder uses.
+ * Validates a `split` payment requirement and normalizes it.
  *
  * `payTo` is the merchant and receives `amount - extra.feeAmount`. A zero
  * `extra.feeRecipient` is valid and means the fee is paid to whoever submits the settlement.
@@ -122,13 +122,13 @@ export function parseSplitRequirements(requirements: PaymentRequirements): Split
   }
 
   const forwarder = resolveSplitForwarder(extra.forwarder);
-  const token = parseAddress(requirements.asset, "asset");
-  const merchant = parseAddress(requirements.payTo, "payTo");
-  const feeReceiver = parseAddress(extra.feeRecipient, "extra.feeRecipient", true);
+  const asset = parseAddress(requirements.asset, "asset");
+  const payTo = parseAddress(requirements.payTo, "payTo");
+  const feeRecipient = parseAddress(extra.feeRecipient, "extra.feeRecipient", true);
   const amount = parseAmount(requirements.amount, "amount");
-  const feeValue = parseAmount(extra.feeAmount, "extra.feeAmount");
+  const feeAmount = parseAmount(extra.feeAmount, "extra.feeAmount");
 
-  if (feeValue >= amount) {
+  if (feeAmount >= amount) {
     throw new SplitRequirementsError(ErrExtra, "split extra.feeAmount must be less than amount");
   }
 
@@ -143,11 +143,11 @@ export function parseSplitRequirements(requirements: PaymentRequirements): Split
   }
 
   return {
-    token,
-    merchant,
-    merchantValue: amount - feeValue,
-    feeReceiver,
-    feeValue,
+    asset,
+    payTo,
+    amount,
+    feeRecipient,
+    feeAmount,
     chainId,
     forwarder,
     assetTransferMethod: extra.assetTransferMethod as SplitAssetTransferMethod,

@@ -1,17 +1,10 @@
-/** Fields of the forwarder's `Split` struct: the terms of one payment, in commitment order. */
-const splitComponents = [
-  { name: "token", type: "address" },
-  { name: "from", type: "address" },
-  { name: "merchant", type: "address" },
-  { name: "merchantValue", type: "uint256" },
-  { name: "feeReceiver", type: "address" },
-  { name: "feeValue", type: "uint256" },
-  { name: "validAfter", type: "uint256" },
-  { name: "validBefore", type: "uint256" },
-  { name: "intentSalt", type: "bytes32" },
-] as const;
+import { splitTypes } from "./constants";
 
-const splitInput = { name: "split", type: "tuple", components: splitComponents } as const;
+/**
+ * The forwarder's `Split` struct: the terms of one payment. Its ABI components are the fields of
+ * the EIP-712 `Split` type, in the same order.
+ */
+const splitInput = { name: "split", type: "tuple", components: splitTypes.Split } as const;
 
 /**
  * ABI of the split forwarder: both `settle` overloads and the `Settled` event.
@@ -44,13 +37,13 @@ export const splitForwarderAbi = [
     name: "Settled",
     anonymous: false,
     inputs: [
-      { name: "token", type: "address", indexed: true },
-      { name: "merchant", type: "address", indexed: true },
-      { name: "feeReceiver", type: "address", indexed: true },
+      { name: "asset", type: "address", indexed: true },
+      { name: "payTo", type: "address", indexed: true },
+      { name: "feeRecipient", type: "address", indexed: true },
       { name: "from", type: "address", indexed: false },
       { name: "nonce", type: "bytes32", indexed: false },
-      { name: "merchantValue", type: "uint256", indexed: false },
-      { name: "feeValue", type: "uint256", indexed: false },
+      { name: "amount", type: "uint256", indexed: false },
+      { name: "feeAmount", type: "uint256", indexed: false },
     ],
   },
 ] as const;

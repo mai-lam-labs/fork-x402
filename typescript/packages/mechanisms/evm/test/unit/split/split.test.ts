@@ -4,6 +4,9 @@ import { x402Client } from "@x402/core/client";
 import type { PaymentRequirements } from "@x402/core/types";
 import {
   decodeFunctionData,
+  hashDomain,
+  hashStruct,
+  hashTypedData,
   recoverTypedDataAddress,
   toFunctionSelector,
   zeroAddress,
@@ -21,6 +24,8 @@ import {
   parseSplitRequirements,
   receiveWithAuthorizationTypes,
   splitForwarderAbi,
+  splitTypedData,
+  splitTypes,
   type SplitCommitment,
   type SplitPayload,
 } from "../../../src/split";
@@ -66,7 +71,7 @@ function splitRequirements(
 }
 
 /**
- * Recovers the signer of a split payload's authorization under a given ERC-712 primary type.
+ * Recovers the signer of a split payload's authorization under a given EIP-712 primary type.
  *
  * @param payload - The split payload
  * @param primaryType - The ERC-3009 type to interpret the signature as
@@ -89,6 +94,31 @@ function recoverAs(payload: SplitPayload, primaryType: string): Promise<`0x${str
   } as never);
 }
 
+/**
+ * Reads the commitment inputs from a vector, whose `commitment` is EIP-712 typed data.
+ *
+ * @param vector - The parsed vector
+ * @returns The commitment inputs
+ */
+function commitmentFields(vector: {
+  commitment: { domain: Record<string, unknown>; message: Record<string, string> };
+}): SplitCommitment {
+  const { domain, message } = vector.commitment;
+  return {
+    asset: message.asset as `0x${string}`,
+    from: message.from as `0x${string}`,
+    payTo: message.payTo as `0x${string}`,
+    amount: BigInt(message.amount),
+    feeRecipient: message.feeRecipient as `0x${string}`,
+    feeAmount: BigInt(message.feeAmount),
+    validAfter: BigInt(message.validAfter),
+    validBefore: BigInt(message.validBefore),
+    intentSalt: message.intentSalt as Hex,
+    chainId: BigInt(domain.chainId as number),
+    forwarder: domain.verifyingContract as `0x${string}`,
+  };
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -99,12 +129,12 @@ describe("split scheme vector", () => {
     const terms = parseSplitRequirements(vector.paymentRequirements);
     const authorization = vector.paymentPayload.payload.authorization;
     const fields: SplitCommitment = {
-      token: terms.token,
+      asset: terms.asset,
       from: authorization.from,
-      merchant: terms.merchant,
-      merchantValue: terms.merchantValue,
-      feeReceiver: terms.feeReceiver,
-      feeValue: terms.feeValue,
+      payTo: terms.payTo,
+      amount: terms.amount,
+      feeRecipient: terms.feeRecipient,
+      feeAmount: terms.feeAmount,
       validAfter: BigInt(authorization.validAfter),
       validBefore: BigInt(authorization.validBefore),
       intentSalt: authorization.intentSalt,
@@ -114,14 +144,32 @@ describe("split scheme vector", () => {
 
     expect(vector.paymentRequirements.scheme).toBe("split");
     expect(vector.paymentPayload.accepted).toEqual(vector.paymentRequirements);
-    expect({
-      ...fields,
-      merchantValue: fields.merchantValue.toString(),
-      feeValue: fields.feeValue.toString(),
-      validAfter: fields.validAfter.toString(),
-      validBefore: fields.validBefore.toString(),
-      chainId: fields.chainId.toString(),
-    }).toEqual(vector.commitment);
+    expect(commitmentFields(vector)).toEqual(fields);
+
+    // The vector's commitment is EIP-712 typed data and nothing else: hashing the object as it
+    // stands, with a generic library, gives the nonce. The intermediate values are beside it.
+    const typed = splitTypedData(fields);
+    const { types, primaryType, domain, message } = vector.commitment;
+    expect(Object.keys(vector.commitment).sort()).toEqual([
+      "domain",
+      "message",
+      "primaryType",
+      "types",
+    ]);
+    expect(primaryType).toBe("Split");
+    expect(types.Split).toEqual(splitTypes.Split);
+    expect(domain).toEqual({ ...typed.domain, chainId: Number(fields.chainId) });
+    expect(hashTypedData(vector.commitment)).toBe(vector.nonce);
+    expect(hashDomain({ domain, types: { EIP712Domain: types.EIP712Domain } })).toBe(
+      vector.commitmentHashes.domainSeparator,
+    );
+    expect(hashStruct({ data: message, primaryType, types: splitTypes })).toBe(
+      vector.commitmentHashes.structHash,
+    );
+    expect(hashStruct({ data: typed.message, primaryType, types: splitTypes })).toBe(
+      vector.commitmentHashes.structHash,
+    );
+
     expect(authorization.to).toBe(terms.forwarder);
     expect(authorization.value).toBe(vector.paymentRequirements.amount);
     expect(computeSplitNonce(fields)).toBe(vector.nonce);
@@ -136,15 +184,7 @@ describe("split scheme vector", () => {
 
   it("selects the settle overload from assetTransferMethod, not from signature length", async () => {
     const vector = JSON.parse(await readFile(vectorPath, "utf8"));
-    const raw = vector.commitment;
-    const fields: SplitCommitment = {
-      ...raw,
-      merchantValue: BigInt(raw.merchantValue),
-      feeValue: BigInt(raw.feeValue),
-      validAfter: BigInt(raw.validAfter),
-      validBefore: BigInt(raw.validBefore),
-      chainId: BigInt(raw.chainId),
-    };
+    const fields = commitmentFields(vector);
     const signature: Hex = vector.typedData.signature;
     const shared = "(address,address,address,uint256,address,uint256,uint256,uint256,bytes32)";
 
@@ -162,15 +202,7 @@ describe("split scheme vector", () => {
     "passes r, s and a v byte of 0x%s to the forwarder unchanged",
     async v => {
       const vector = JSON.parse(await readFile(vectorPath, "utf8"));
-      const raw = vector.commitment;
-      const fields: SplitCommitment = {
-        ...raw,
-        merchantValue: BigInt(raw.merchantValue),
-        feeValue: BigInt(raw.feeValue),
-        validAfter: BigInt(raw.validAfter),
-        validBefore: BigInt(raw.validBefore),
-        chainId: BigInt(raw.chainId),
-      };
+      const fields = commitmentFields(vector);
       // A high s and an unusual v are passed on as they are; the token decides what it accepts.
       const r = "11".repeat(32);
       const s = "ff".repeat(32);
@@ -204,12 +236,12 @@ describe("split scheme client", () => {
     expect(authorization.intentSalt).toMatch(/^0x[0-9a-f]{64}$/);
     expect(authorization.nonce).toBe(
       computeSplitNonce({
-        token: USDC,
+        asset: USDC,
         from: account.address,
-        merchant: MERCHANT,
-        merchantValue: 100_000n,
-        feeReceiver: FEE_RECIPIENT,
-        feeValue: 10_000n,
+        payTo: MERCHANT,
+        amount: 110_000n,
+        feeRecipient: FEE_RECIPIENT,
+        feeAmount: 10_000n,
         validAfter: 0n,
         validBefore: BigInt(authorization.validBefore),
         intentSalt: authorization.intentSalt,
@@ -223,8 +255,8 @@ describe("split scheme client", () => {
 
   it("accepts a zero fee and pays the whole amount to payTo", () => {
     const terms = parseSplitRequirements(splitRequirements({}, { feeAmount: "0" }));
-    expect(terms.feeValue).toBe(0n);
-    expect(terms.merchantValue).toBe(110_000n);
+    expect(terms.feeAmount).toBe(0n);
+    expect(terms.amount).toBe(110_000n);
   });
 
   it("commits to the zero address when the fee is paid to whoever settles", async () => {
@@ -236,12 +268,12 @@ describe("split scheme client", () => {
     expect(authorization.to).toBe(SPLIT_FORWARDER_ADDRESS);
     expect(authorization.nonce).toBe(
       computeSplitNonce({
-        token: USDC,
+        asset: USDC,
         from: account.address,
-        merchant: MERCHANT,
-        merchantValue: 100_000n,
-        feeReceiver: zeroAddress,
-        feeValue: 10_000n,
+        payTo: MERCHANT,
+        amount: 110_000n,
+        feeRecipient: zeroAddress,
+        feeAmount: 10_000n,
         validAfter: 0n,
         validBefore: BigInt(authorization.validBefore),
         intentSalt: authorization.intentSalt,
@@ -257,8 +289,8 @@ describe("split scheme client", () => {
   it("accepts the merchant as the fee recipient", () => {
     const terms = parseSplitRequirements(splitRequirements({}, { feeRecipient: MERCHANT }));
 
-    expect(terms.merchant).toBe(MERCHANT);
-    expect(terms.feeReceiver).toBe(MERCHANT);
+    expect(terms.payTo).toBe(MERCHANT);
+    expect(terms.feeRecipient).toBe(MERCHANT);
   });
 
   it("requires extra.forwarder and accepts only a forwarder it supports", () => {

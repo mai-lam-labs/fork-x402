@@ -53,8 +53,8 @@ describe("split scheme server", () => {
       forwarder: SPLIT_FORWARDER_ADDRESS,
     });
     const terms = parseSplitRequirements(requirements);
-    expect(terms.merchantValue).toBe(100_000n);
-    expect(terms.feeValue).toBe(10_000n);
+    expect(terms.amount).toBe(110_000n);
+    expect(terms.feeAmount).toBe(10_000n);
   });
 
   it("finds the asset in the schedule without regard to case", async () => {
@@ -145,7 +145,7 @@ describe("split scheme server", () => {
     );
 
     expect(requirements.extra.feeRecipient).toBe(zeroAddress);
-    expect(parseSplitRequirements(requirements).feeReceiver).toBe(zeroAddress);
+    expect(parseSplitRequirements(requirements).feeRecipient).toBe(zeroAddress);
   });
 
   it("copies a zero fee recipient the facilitator advertises", async () => {

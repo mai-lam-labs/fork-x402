@@ -19,7 +19,7 @@ type Change = { path: string[]; value?: unknown; remove?: true };
 type Vector = {
   paymentRequirements: PaymentRequirements;
   paymentPayload: PaymentPayload;
-  commitment: Record<string, string>;
+  commitment: { message: Record<string, string> };
   nonce: Hex;
   typedData: { signature: Hex };
   assetTransferMethod: "eip3009" | "eip3009-bytes";
@@ -107,14 +107,14 @@ describe("split scheme valid vectors", () => {
   it("the bytes vector passes its 65-byte signature unchanged to the bytes overload", () => {
     const vector = bases.bytes;
     const terms = parseSplitRequirements(vector.paymentRequirements);
-    const raw = vector.commitment;
+    const raw = vector.commitment.message;
     const fields: SplitCommitment = {
-      token: terms.token,
+      asset: terms.asset,
       from: raw.from as `0x${string}`,
-      merchant: terms.merchant,
-      merchantValue: terms.merchantValue,
-      feeReceiver: terms.feeReceiver,
-      feeValue: terms.feeValue,
+      payTo: terms.payTo,
+      amount: terms.amount,
+      feeRecipient: terms.feeRecipient,
+      feeAmount: terms.feeAmount,
       validAfter: BigInt(raw.validAfter),
       validBefore: BigInt(raw.validBefore),
       intentSalt: raw.intentSalt as Hex,
@@ -141,14 +141,14 @@ describe("split scheme zero fee recipient vector", () => {
   it("commits to the zero address and encodes it in the settlement call", () => {
     const vector = bases.submitter;
     const terms = parseSplitRequirements(vector.paymentRequirements);
-    const raw = vector.commitment;
+    const raw = vector.commitment.message;
     const fields: SplitCommitment = {
-      token: terms.token,
+      asset: terms.asset,
       from: raw.from as `0x${string}`,
-      merchant: terms.merchant,
-      merchantValue: terms.merchantValue,
-      feeReceiver: terms.feeReceiver,
-      feeValue: terms.feeValue,
+      payTo: terms.payTo,
+      amount: terms.amount,
+      feeRecipient: terms.feeRecipient,
+      feeAmount: terms.feeAmount,
       validAfter: BigInt(raw.validAfter),
       validBefore: BigInt(raw.validBefore),
       intentSalt: raw.intentSalt as Hex,
@@ -156,7 +156,7 @@ describe("split scheme zero fee recipient vector", () => {
       forwarder: terms.forwarder,
     };
 
-    expect(terms.feeReceiver).toBe(zeroAddress);
+    expect(terms.feeRecipient).toBe(zeroAddress);
     expect(computeSplitNonce(fields)).toBe(vector.nonce);
     expect(vector.nonce).not.toBe(bases.vrs.nonce);
     expect(encodeSplitSettlement(fields, vector.typedData.signature, "eip3009")).toBe(

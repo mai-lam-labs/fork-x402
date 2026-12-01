@@ -103,12 +103,12 @@ async function paymentWithSalt(
   const validBefore = BigInt(Math.floor(Date.now() / 1000) + requirements.maxTimeoutSeconds);
   const value = BigInt(requirements.amount);
   const nonce = computeSplitNonce({
-    token: USDC,
+    asset: USDC,
     from: payer.address,
-    merchant: MERCHANT,
-    merchantValue: value - BigInt(extra.feeAmount),
-    feeReceiver: extra.feeRecipient,
-    feeValue: BigInt(extra.feeAmount),
+    payTo: MERCHANT,
+    amount: value,
+    feeRecipient: extra.feeRecipient,
+    feeAmount: BigInt(extra.feeAmount),
     validAfter,
     validBefore,
     intentSalt,
@@ -193,31 +193,31 @@ const LOG_FIELDS = {
  *
  * @param body - The payment's payload
  * @param paid - What the event reports
- * @param paid.merchantValue - The amount the event reports paid to the merchant
- * @param paid.feeValue - The amount the event reports paid as the fee
- * @param paid.feeReceiver - The address the event names as paid the fee
+ * @param paid.amount - The total the event reports collected and paid out
+ * @param paid.feeAmount - The amount the event reports paid as the fee
+ * @param paid.feeRecipient - The address the event names as paid the fee
  * @param paid.emitter - The contract that emits the event
  * @returns A log entry
  */
 function settledLog(
   body: SplitPayload,
   {
-    merchantValue = 100_000n,
-    feeValue = 10_000n,
-    feeReceiver = FEE_RECIPIENT,
+    amount = 110_000n,
+    feeAmount = 10_000n,
+    feeRecipient = FEE_RECIPIENT,
     emitter = SPLIT_FORWARDER_ADDRESS,
-  }: { merchantValue?: bigint; feeValue?: bigint; feeReceiver?: string; emitter?: string } = {},
+  }: { amount?: bigint; feeAmount?: bigint; feeRecipient?: string; emitter?: string } = {},
 ) {
   return {
     address: emitter,
     topics: encodeEventTopics({
       abi: splitForwarderAbi,
       eventName: "Settled",
-      args: { token: USDC, merchant: MERCHANT, feeReceiver: feeReceiver as `0x${string}` },
+      args: { asset: USDC, payTo: MERCHANT, feeRecipient: feeRecipient as `0x${string}` },
     }),
     data: encodeAbiParameters(
       [{ type: "address" }, { type: "bytes32" }, { type: "uint256" }, { type: "uint256" }],
-      [body.authorization.from, body.authorization.nonce, merchantValue, feeValue],
+      [body.authorization.from, body.authorization.nonce, amount, feeAmount],
     ),
     ...LOG_FIELDS,
   };
@@ -576,7 +576,7 @@ describe("split scheme facilitator verification", () => {
     expect(otherRecipient.invalidReason).toBe("invalid_split_evm_fee_not_accepted");
     expect(tooLow.invalidReason).toBe("invalid_split_evm_fee_not_accepted");
     expect(acceptFee).toHaveBeenCalledWith(
-      expect.objectContaining({ feeValue: 10_000n, merchantValue: 100_000n }),
+      expect.objectContaining({ feeAmount: 10_000n, amount: 110_000n }),
       requirements,
     );
   });
@@ -736,9 +736,9 @@ describe("split scheme facilitator settlement", () => {
     const requirements = requirementsWith({ feeRecipient: zeroAddress });
     const paid = await payment(requirements);
     const body = paid.payload as SplitPayload;
-    const receiptNaming = (feeReceiver: string) => async () => ({
+    const receiptNaming = (feeRecipient: string) => async () => ({
       status: "success",
-      logs: paidLogs(body, { feeReceiver }) as never,
+      logs: paidLogs(body, { feeRecipient }) as never,
     });
 
     const paidToSigner = await (
@@ -767,9 +767,9 @@ describe("split scheme facilitator settlement", () => {
     const signer = signerWith({ waitForTransactionReceipt: receiptNaming(FACILITATOR) });
     await (await SplitEvmScheme.create(signer, submitterConfig)).settle(paid, requirements);
     const [split] = vi.mocked(signer.writeContract).mock.calls[0][0].args as [
-      { feeReceiver: string },
+      { feeRecipient: string },
     ];
-    expect(split.feeReceiver).toBe(zeroAddress);
+    expect(split.feeRecipient).toBe(zeroAddress);
   });
 
   it("accepts a forwarder that passes part of the fee to the merchant", async () => {
@@ -778,10 +778,7 @@ describe("split scheme facilitator settlement", () => {
     const signer = signerWith({
       waitForTransactionReceipt: async () => ({
         status: "success",
-        logs: paidLogs(paid.payload as SplitPayload, {
-          merchantValue: 105_000n,
-          feeValue: 5_000n,
-        }) as never,
+        logs: paidLogs(paid.payload as SplitPayload, { feeAmount: 5_000n }) as never,
       }),
     });
 
@@ -795,15 +792,12 @@ describe("split scheme facilitator settlement", () => {
     ["no Settled event was emitted", () => ({ status: "success", logs: [] })],
     ["the receipt carries no logs", () => ({ status: "success" })],
     [
-      "the Settled amounts do not add up to the total",
-      body => ({ status: "success", logs: paidLogs(body, { feeValue: 1n }) }),
+      "Settled reports another total",
+      body => ({ status: "success", logs: paidLogs(body, { amount: 109_999n }) }),
     ],
     [
-      "Settled pays the merchant less than its committed amount",
-      body => ({
-        status: "success",
-        logs: paidLogs(body, { merchantValue: 99_999n, feeValue: 10_001n }),
-      }),
+      "Settled reports a larger fee than the committed one",
+      body => ({ status: "success", logs: paidLogs(body, { feeAmount: 10_001n }) }),
     ],
     [
       "Settled is emitted by another contract",

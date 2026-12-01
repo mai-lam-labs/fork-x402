@@ -6,9 +6,9 @@ export type SplitAssetTransferMethod = (typeof SPLIT_ASSET_TRANSFER_METHODS)[num
 
 /** Scheme-specific fields of `PaymentRequirements.extra` for the `split` scheme. */
 export type SplitExtra = {
-  /** ERC-712 domain name of the token. */
+  /** EIP-712 domain name of the token. */
   name: string;
-  /** ERC-712 domain version of the token. */
+  /** EIP-712 domain version of the token. */
   version: string;
   /** Recipient of the fee. The zero address means whoever submits the settlement. */
   feeRecipient: `0x${string}`;
@@ -20,14 +20,16 @@ export type SplitExtra = {
   forwarder: `0x${string}`;
 };
 
-/** A `split` requirement after validation, in the terms the forwarder uses. */
+/** A `split` requirement after validation. The names are those of the wire and the forwarder. */
 export type SplitTerms = {
-  token: `0x${string}`;
-  merchant: `0x${string}`;
-  merchantValue: bigint;
+  asset: `0x${string}`;
+  /** The merchant, paid `amount - feeAmount`. */
+  payTo: `0x${string}`;
+  /** The total the payer authorizes. */
+  amount: bigint;
   /** The zero address when the fee is paid to whoever submits the settlement. */
-  feeReceiver: `0x${string}`;
-  feeValue: bigint;
+  feeRecipient: `0x${string}`;
+  feeAmount: bigint;
   chainId: bigint;
   forwarder: `0x${string}`;
   assetTransferMethod: SplitAssetTransferMethod;
@@ -35,14 +37,17 @@ export type SplitTerms = {
   version: string;
 };
 
-/** Every input of the forwarder's nonce commitment. */
+/**
+ * Every input of the forwarder's nonce commitment: the fields of its `Split` struct, and the
+ * chain and forwarder of the EIP-712 domain.
+ */
 export type SplitCommitment = {
-  token: `0x${string}`;
+  asset: `0x${string}`;
   from: `0x${string}`;
-  merchant: `0x${string}`;
-  merchantValue: bigint;
-  feeReceiver: `0x${string}`;
-  feeValue: bigint;
+  payTo: `0x${string}`;
+  amount: bigint;
+  feeRecipient: `0x${string}`;
+  feeAmount: bigint;
   validAfter: bigint;
   validBefore: bigint;
   intentSalt: Hex;

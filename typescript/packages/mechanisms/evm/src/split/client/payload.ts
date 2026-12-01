@@ -33,14 +33,14 @@ export async function createSplitPayload(
   const intentSalt = createNonce();
   const validAfter = 0n;
   const validBefore = BigInt(Math.floor(Date.now() / 1000) + requirements.maxTimeoutSeconds);
-  const value = terms.merchantValue + terms.feeValue;
+  const value = terms.amount;
   const nonce = computeSplitNonce({
-    token: terms.token,
+    asset: terms.asset,
     from,
-    merchant: terms.merchant,
-    merchantValue: terms.merchantValue,
-    feeReceiver: terms.feeReceiver,
-    feeValue: terms.feeValue,
+    payTo: terms.payTo,
+    amount: terms.amount,
+    feeRecipient: terms.feeRecipient,
+    feeAmount: terms.feeAmount,
     validAfter,
     validBefore,
     intentSalt,
@@ -53,7 +53,7 @@ export async function createSplitPayload(
       name: terms.name,
       version: terms.version,
       chainId: Number(terms.chainId),
-      verifyingContract: terms.token,
+      verifyingContract: terms.asset,
     },
     types: receiveWithAuthorizationTypes,
     primaryType: "ReceiveWithAuthorization",

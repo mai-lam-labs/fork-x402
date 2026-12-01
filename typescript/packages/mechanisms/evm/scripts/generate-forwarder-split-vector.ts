@@ -1,7 +1,7 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { PaymentRequirements } from "@x402/core/types";
-import { getAddress, hashTypedData, type Hex } from "viem";
+import { getAddress, hashDomain, hashStruct, hashTypedData, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   SPLIT_FORWARDER_ADDRESS,
@@ -9,6 +9,8 @@ import {
   encodeSplitSettlement,
   parseSplitRequirements,
   receiveWithAuthorizationTypes,
+  splitTypedData,
+  splitTypes,
   type SplitCommitment,
   type SplitAssetTransferMethod,
 } from "../src/split";
@@ -80,12 +82,12 @@ async function buildVector(
   };
   const terms = parseSplitRequirements(paymentRequirements);
   const fields: SplitCommitment = {
-    token: terms.token,
+    asset: terms.asset,
     from,
-    merchant: terms.merchant,
-    merchantValue: terms.merchantValue,
-    feeReceiver: terms.feeReceiver,
-    feeValue: terms.feeValue,
+    payTo: terms.payTo,
+    amount: terms.amount,
+    feeRecipient: terms.feeRecipient,
+    feeAmount: terms.feeAmount,
     validAfter: VALID_AFTER,
     validBefore: VALID_BEFORE,
     intentSalt: INTENT_SALT,
@@ -93,10 +95,18 @@ async function buildVector(
     forwarder: terms.forwarder,
   };
   const nonce = computeSplitNonce(fields);
+  const commitment = splitTypedData(fields);
+  const commitmentDomain = { ...commitment.domain, chainId: Number(fields.chainId) };
+  const eip712DomainType = [
+    { name: "name", type: "string" },
+    { name: "version", type: "string" },
+    { name: "chainId", type: "uint256" },
+    { name: "verifyingContract", type: "address" },
+  ] as const;
   const authorization = {
     from: fields.from,
     to: fields.forwarder,
-    value: fields.merchantValue + fields.feeValue,
+    value: fields.amount,
     validAfter: fields.validAfter,
     validBefore: fields.validBefore,
     nonce,
@@ -105,7 +115,7 @@ async function buildVector(
     name: terms.name,
     version: terms.version,
     chainId: Number(fields.chainId),
-    verifyingContract: fields.token,
+    verifyingContract: fields.asset,
   } as const;
   const signature = await sign({ domain, message: authorization });
   const wireAuthorization = {
@@ -121,18 +131,31 @@ async function buildVector(
     deploymentStatus: "provisional",
     ...extra,
     paymentRequirements,
+    // The commitment as EIP-712 typed data, with nothing else in the object, so that any EIP-712
+    // implementation can hash it as it stands. `nonce` is its EIP-712 hash:
+    // keccak256(0x1901 ‖ domainSeparator ‖ structHash).
     commitment: {
-      token: fields.token,
-      from: fields.from,
-      merchant: fields.merchant,
-      merchantValue: fields.merchantValue.toString(),
-      feeReceiver: fields.feeReceiver,
-      feeValue: fields.feeValue.toString(),
-      validAfter: fields.validAfter.toString(),
-      validBefore: fields.validBefore.toString(),
-      intentSalt: fields.intentSalt,
-      chainId: fields.chainId.toString(),
-      forwarder: fields.forwarder,
+      types: { EIP712Domain: eip712DomainType, ...splitTypes },
+      primaryType: "Split",
+      domain: commitmentDomain,
+      message: {
+        ...commitment.message,
+        amount: commitment.message.amount.toString(),
+        feeAmount: commitment.message.feeAmount.toString(),
+        validAfter: commitment.message.validAfter.toString(),
+        validBefore: commitment.message.validBefore.toString(),
+      },
+    },
+    commitmentHashes: {
+      domainSeparator: hashDomain({
+        domain: commitmentDomain,
+        types: { EIP712Domain: eip712DomainType },
+      }),
+      structHash: hashStruct({
+        data: commitment.message,
+        primaryType: "Split",
+        types: splitTypes,
+      }),
     },
     nonce,
     typedData: {
@@ -183,8 +206,8 @@ const SIGNATURE = ["paymentPayload", "payload", "signature"];
  */
 async function buildInvalidVector(vrs: Awaited<ReturnType<typeof buildVector>>) {
   const message = {
-    from: vrs.commitment.from,
-    to: vrs.commitment.forwarder,
+    from: vrs.commitment.message.from,
+    to: vrs.commitment.domain.verifyingContract,
     value: BigInt(vrs.typedData.message.value),
     validAfter: VALID_AFTER,
     validBefore: VALID_BEFORE,
@@ -398,10 +421,10 @@ async function buildInvalidVector(vrs: Awaited<ReturnType<typeof buildVector>>) 
     },
     // Rule 9: every committed field.
     {
-      name: "committed-token",
+      name: "committed-asset",
       base: "vrs",
       changes: both("asset", OTHER_ADDRESS),
-      // The facilitator lists the other token, so the payment reaches the commitment check.
+      // The facilitator lists the other asset, so the payment reaches the commitment check.
       facilitator: {
         assets: {
           "eip155:8453": { [USDC]: { eip3009: SCHEDULE }, [OTHER_ADDRESS]: { eip3009: SCHEDULE } },
@@ -416,13 +439,13 @@ async function buildInvalidVector(vrs: Awaited<ReturnType<typeof buildVector>>) 
       invalidReason: "invalid_split_evm_nonce_mismatch",
     },
     {
-      name: "committed-merchant",
+      name: "committed-pay-to",
       base: "vrs",
       changes: [set(requirement("payTo"), OTHER_ADDRESS)],
       invalidReason: "invalid_split_evm_nonce_mismatch",
     },
     {
-      name: "committed-merchant-amount",
+      name: "committed-amount",
       base: "vrs",
       changes: [set(requirement("amount"), "5010001"), set(authorization("value"), "5010001")],
       invalidReason: "invalid_split_evm_nonce_mismatch",
@@ -440,7 +463,7 @@ async function buildInvalidVector(vrs: Awaited<ReturnType<typeof buildVector>>) 
       invalidReason: "invalid_split_evm_nonce_mismatch",
     },
     {
-      name: "committed-fee-recipient-is-merchant",
+      name: "committed-fee-recipient-is-pay-to",
       base: "vrs",
       changes: [set(requirement("extra", "feeRecipient"), MERCHANT)],
       invalidReason: "invalid_split_evm_nonce_mismatch",
@@ -631,7 +654,7 @@ async function main(): Promise<void> {
       privateKey: PRIVATE_KEY,
     },
   );
-  if (vrs.commitment.forwarder !== getAddress(deployment.deployment.address)) {
+  if (vrs.commitment.domain.verifyingContract !== getAddress(deployment.deployment.address)) {
     throw new Error("the SDK's forwarder address differs from deployments/; run make deployment");
   }
   const bytes = await buildVector("eip3009-bytes", CONTRACT_WALLET, async () => OPAQUE_SIGNATURE, {

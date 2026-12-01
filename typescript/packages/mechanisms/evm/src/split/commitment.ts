@@ -1,68 +1,66 @@
-import { encodeAbiParameters, encodeFunctionData, getAddress, keccak256, type Hex } from "viem";
+import { encodeFunctionData, getAddress, hashTypedData, type Hex } from "viem";
 import { splitForwarderAbi } from "./abi";
+import {
+  SPLIT_COMMITMENT_DOMAIN_NAME,
+  SPLIT_COMMITMENT_DOMAIN_VERSION,
+  splitTypes,
+} from "./constants";
 import type { SplitCommitment, SplitAssetTransferMethod } from "./types";
 
 /**
- * Derives the ERC-3009 authorization nonce exactly as the split forwarder does.
- *
- * The nonce commits to the token, both recipients, both amounts, the validity window, the salt,
- * the chain and the forwarder, so a signature over it fixes the whole split.
- *
- * @param fields - The commitment inputs
- * @returns The nonce the client signs and the forwarder recomputes
- */
-export function computeSplitNonce(fields: SplitCommitment): Hex {
-  return keccak256(
-    encodeAbiParameters(
-      [
-        { type: "address" },
-        { type: "address" },
-        { type: "address" },
-        { type: "uint256" },
-        { type: "address" },
-        { type: "uint256" },
-        { type: "uint256" },
-        { type: "uint256" },
-        { type: "bytes32" },
-        { type: "uint256" },
-        { type: "address" },
-      ],
-      [
-        getAddress(fields.token),
-        getAddress(fields.from),
-        getAddress(fields.merchant),
-        fields.merchantValue,
-        getAddress(fields.feeReceiver),
-        fields.feeValue,
-        fields.validAfter,
-        fields.validBefore,
-        fields.intentSalt,
-        fields.chainId,
-        getAddress(fields.forwarder),
-      ],
-    ),
-  );
-}
-
-/**
  * Builds the forwarder's `Split` struct, the first argument of `settle`, from the commitment
- * inputs. The chain and the forwarder are not part of it: the forwarder adds its own.
+ * inputs. The chain and the forwarder are not part of it: they are the EIP-712 domain.
  *
  * @param fields - The commitment inputs
  * @returns The payment terms as the forwarder takes them
  */
 export function splitStruct(fields: SplitCommitment) {
   return {
-    token: getAddress(fields.token),
+    asset: getAddress(fields.asset),
     from: getAddress(fields.from),
-    merchant: getAddress(fields.merchant),
-    merchantValue: fields.merchantValue,
-    feeReceiver: getAddress(fields.feeReceiver),
-    feeValue: fields.feeValue,
+    payTo: getAddress(fields.payTo),
+    amount: fields.amount,
+    feeRecipient: getAddress(fields.feeRecipient),
+    feeAmount: fields.feeAmount,
     validAfter: fields.validAfter,
     validBefore: fields.validBefore,
     intentSalt: fields.intentSalt,
   } as const;
+}
+
+/**
+ * The commitment as EIP-712 typed data: a `Split` message under the domain
+ * `ERC3009ForwarderSplit`, version `1`, the chain and the forwarder.
+ *
+ * @param fields - The commitment inputs
+ * @returns Typed data whose EIP-712 hash is the authorization nonce
+ */
+export function splitTypedData(fields: SplitCommitment) {
+  return {
+    domain: {
+      name: SPLIT_COMMITMENT_DOMAIN_NAME,
+      version: SPLIT_COMMITMENT_DOMAIN_VERSION,
+      chainId: fields.chainId,
+      verifyingContract: getAddress(fields.forwarder),
+    },
+    types: splitTypes,
+    primaryType: "Split",
+    message: splitStruct(fields),
+  } as const;
+}
+
+/**
+ * Derives the ERC-3009 authorization nonce exactly as the split forwarder does: the EIP-712 hash
+ * of the `Split`.
+ *
+ * The nonce commits to the asset, both recipients, the total and the fee, the validity window,
+ * the salt, the chain and the forwarder, so a signature over it fixes the whole split.
+ *
+ * @param fields - The commitment inputs
+ * @returns The nonce the client signs and the forwarder recomputes
+ */
+export function computeSplitNonce(fields: SplitCommitment): Hex {
+  return hashTypedData(splitTypedData(fields));
 }
 
 /**
