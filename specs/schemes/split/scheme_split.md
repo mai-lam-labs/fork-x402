@@ -37,8 +37,8 @@ served, and the payment is settled.
    facilitator it uses advertises the scheme for that network.
 6. **The merchant's amount is a floor and the fee a ceiling.** A settlement takes exactly the
    committed total from the client and pays all of it to the merchant and the fee recipient, or
-   does nothing. The merchant receives at least its committed amount, so the fee recipient
-   receives at most the committed fee.
+   does nothing. The fee recipient receives at most the committed fee, so the merchant receives
+   at least the total less that fee.
 
 A resource server MAY offer a `split` entry and a plain `exact` entry in the same `accepts` array.
 A client without `split` support can then pay through `exact`.

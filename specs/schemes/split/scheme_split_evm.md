@@ -43,7 +43,7 @@ It signs nothing, so no authorization exists that could move its funds.
 | `payTo` | Yes | address | The merchant. Is paid at least `amount − extra.feeAmount` |
 | `asset` | Yes | address | The ERC-3009 token. Passed to `settle` and covered by the commitment |
 | `maxTimeoutSeconds` | Yes | number | Maximum time allowed for payment completion |
-| `extra.name`, `extra.version` | Yes | string | The token's ERC-712 domain parameters |
+| `extra.name`, `extra.version` | Yes | string | The token's EIP-712 domain parameters |
 | `extra.feeRecipient` | Yes | address | Recipient of the fee. The zero address means whoever submits the settlement |
 | `extra.feeAmount` | Yes | uint256 decimal string | The fee. `feeRecipient` is paid at most this amount. MAY be `"0"`. MUST be less than `amount` |
 | `extra.assetTransferMethod` | Yes | `"eip3009"` \| `"eip3009-bytes"` | Forwarder and token entry point the facilitator MUST use ([Asset transfer methods](#asset-transfer-methods)) |
@@ -111,7 +111,7 @@ wallet needs `eip3009-bytes`.
       "value": "5010000",
       "validAfter": "1700000000",
       "validBefore": "1700003600",
-      "nonce": "0x913f3f6ef94d239e1e15d57379bf20cdbdfeb7af7a031db7606bf851e249a375",
+      "nonce": "0x5a19b4dded9ac5e9458684a0120a0f2f1a33d248526ad44ca33b8773b9d20984",
       "intentSalt": "0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
     }
   }
@@ -119,53 +119,41 @@ wallet needs `eip3009-bytes`.
 ```
 
 `intentSalt` is a `bytes32` chosen by the client. It is carried on the wire but is not part of the
-ERC-712 `ReceiveWithAuthorization` type. It is an input to the derived `nonce`, which is signed.
+EIP-712 `ReceiveWithAuthorization` type. It is an input to the derived `nonce`, which is signed.
 This scheme gives it no meaning, and every `bytes32` value is valid. The one constraint is that the
 nonce it produces MUST NOT already be used for the payer. Two payments that agree in every other
 commitment input therefore need different salts.
 
 ### Commitment
 
-The nonce MUST be computed as follows. The encoding is part of this scheme, and every forwarder
-computes it the same way:
+The nonce MUST be the EIP-712 hash of a `Split` message under the domain below. The type and the
+domain are part of this scheme, and every forwarder uses them:
 
-```solidity
-keccak256(abi.encode(
-    token,
-    from,
-    merchant,
-    merchantValue,
-    feeReceiver,
-    feeValue,
-    validAfter,
-    validBefore,
-    intentSalt,
-    block.chainid,
-    address(this)
-))
+```
+EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)
+Split(address asset,address from,address payTo,uint256 amount,address feeRecipient,uint256 feeAmount,uint256 validAfter,uint256 validBefore,bytes32 intentSalt)
 ```
 
-| Commitment input | Source |
+| Domain field | Value |
 |---|---|
-| `token` | `PaymentRequirements.asset` |
+| `name` | `"ERC3009ForwarderSplit"` |
+| `version` | `"1"` |
+| `chainId` | The chain ID of the CAIP-2 `network` |
+| `verifyingContract` | `extra.forwarder`, equal to `authorization.to` |
+
+| `Split` field | Source |
+|---|---|
+| `asset`, `payTo`, `amount` | `PaymentRequirements` |
+| `feeRecipient`, `feeAmount` | `PaymentRequirements.extra` |
 | `from`, `validAfter`, `validBefore`, `intentSalt` | `payload.authorization` |
-| `merchant` | `PaymentRequirements.payTo` |
-| `merchantValue` | `PaymentRequirements.amount − extra.feeAmount` |
-| `feeReceiver` | `extra.feeRecipient` |
-| `feeValue` | `extra.feeAmount` |
-| `block.chainid` | The chain ID of the CAIP-2 `network` |
-| `address(this)` | `extra.forwarder`, equal to `authorization.to` |
 
-The commitment carries no version. The forwarder's own address is one of its inputs, which is what
-tells one forwarder's commitments from another's.
+The field names are those of the wire format. `amount` is the total, and the merchant's share is
+`amount − feeAmount`. The forwarder's own address is in the domain, which is what tells one
+forwarder's commitments from another's.
 
-The onchain names `merchant`, `merchantValue`, `feeReceiver` and `feeValue` are those of the
-forwarder interface. On the wire they are `payTo`, `amount − extra.feeAmount`,
-`extra.feeRecipient` and `extra.feeAmount`.
-
-The first nine inputs are the fields of the forwarder's `Split` struct ([Settlement](#settlement)),
-in order. A struct of static fields is encoded as its fields, so the same value is
-`keccak256(abi.encode(split, block.chainid, address(this)))`.
+`Split` is also the forwarder's struct ([Settlement](#settlement)). Every field is a static type,
+so `hashStruct(split)` is `keccak256(abi.encode(SPLIT_TYPEHASH, split))`, and the nonce is
+`keccak256("\x19\x01" ‖ domainSeparator ‖ hashStruct(split))`.
 
 The nonce is derived, never trusted. A client MUST compute it itself from the values it intends to
 pay, and MUST NOT sign a nonce supplied by another party or returned by a call. Every verifier and
@@ -204,7 +192,7 @@ report the first one that fails.
 Rule 14 is mandatory for both methods, and it is the authoritative check of the signature: the
 token decides which signatures it accepts. For `eip3009-bytes` that includes the token's
 contract-wallet behaviour, which a generic offchain check cannot reproduce. A facilitator MAY also
-check an `eip3009` signature offchain, against the token's ERC-712 domain and the
+check an `eip3009` signature offchain, against the token's EIP-712 domain and the
 `ReceiveWithAuthorization` type, to reject a bad one sooner.
 
 A forwarder accepts any `feeRecipient` and any `feeAmount`, including zero. Whether a payment is
@@ -225,12 +213,12 @@ struct:
 ```solidity
 interface IERC3009ForwarderSplit {
     struct Split {
-        address token;
+        address asset;
         address from;
-        address merchant;
-        uint256 merchantValue;
-        address feeReceiver;
-        uint256 feeValue;
+        address payTo;
+        uint256 amount;
+        address feeRecipient;
+        uint256 feeAmount;
         uint256 validAfter;
         uint256 validBefore;
         bytes32 intentSalt;
@@ -241,13 +229,13 @@ interface IERC3009ForwarderSplit {
     function settle(Split calldata split, bytes calldata signature) external;
 
     event Settled(
-        address indexed token,
-        address indexed merchant,
-        address indexed feeReceiver,
+        address indexed asset,
+        address indexed payTo,
+        address indexed feeRecipient,
         address from,
         bytes32 nonce,
-        uint256 merchantValue,
-        uint256 feeValue
+        uint256 amount,
+        uint256 feeAmount
     );
 }
 ```
@@ -256,8 +244,8 @@ The ERC-165 identifier of this interface is `0xb9f7e022`, the XOR of the two `se
 Any contract can report it, so a verifier MUST NOT take it as evidence that an address is a
 conformant forwarder.
 
-In `Settled`, `feeReceiver` is the address the fee was paid to. That is the caller of `settle`
-when `split.feeReceiver` was the zero address.
+In `Settled`, `feeRecipient` is the address the fee was paid to and `feeAmount` the fee paid. The
+fee recipient is the caller of `settle` when `split.feeRecipient` was the zero address.
 
 An implementation MAY expose other functions. The reference forwarder has a public `computeNonce`
 that returns the [commitment](#commitment) for the given inputs on the chain and forwarder it is
@@ -289,22 +277,22 @@ built. A conformant forwarder:
    the chain and its own address.
 3. MUST collect the payment only by calling the token's `receiveWithAuthorization`, in the form
    matching the `settle` overload, with itself as `to`, the computed nonce, and `value` equal to
-   `merchantValue + feeValue`.
-4. On success, MUST have paid out exactly `merchantValue + feeValue`, all of it to `merchant` and
-   the fee recipient, with at least `merchantValue` going to `merchant`. It MUST emit `Settled`
-   with that recipient and the amounts paid. The fee recipient is `feeReceiver`, or the caller of
-   `settle` when `feeReceiver` is the zero address. If the collection or either transfer fails,
-   the whole call MUST revert.
-5. MUST NOT reject a payment for a zero `feeValue`, a zero `feeReceiver`, any value of
-   `intentSalt`, or a `merchant` that is also the fee recipient. It MUST NOT make a transfer of a
+   `amount`.
+4. On success, MUST have paid out exactly `amount`, at most `feeAmount` of it to the fee
+   recipient and the rest to `payTo`. It MUST emit `Settled` with that recipient, `amount` and the
+   fee paid. The fee recipient is `feeRecipient`, or the caller of `settle` when `feeRecipient` is
+   the zero address. If the collection or either transfer fails, the whole call MUST revert.
+5. MUST NOT reject a payment for a zero `feeAmount`, a zero `feeRecipient`, any value of
+   `intentSalt`, or a `payTo` that is also the fee recipient. It MUST NOT make a transfer of a
    zero amount.
 6. MUST NOT have an upgrade mechanism, a setting or a privileged caller that can change how the
-   nonce is computed, how much is collected, which addresses are paid, or the least `merchant`
-   is paid.
+   nonce is computed, how much is collected, which addresses are paid, or the least `payTo` is
+   paid.
 
-Invariant 4 makes `merchantValue` a floor and `feeValue` a ceiling: a forwarder may pass some or
-all of the fee to the merchant. The payer is charged exactly the total either way (invariant 3).
-The reference implementation pays exactly the committed amounts.
+Invariant 4 makes `feeAmount` a ceiling, and so the merchant's share, `amount − feeAmount`, a
+floor: a forwarder may pass some or all of the fee to the merchant. The payer is charged exactly
+`amount` either way (invariant 3). The reference implementation pays exactly the committed
+amounts.
 
 Fee-on-transfer and rebasing tokens are out of scope, because the arithmetic assumes the amount
 received equals the amount authorized.
@@ -424,13 +412,13 @@ The scheme uses the standard x402 error codes plus the following.
 
 ## Security Considerations
 
-- **Authorization scope.** The payer signs a nonce binding the total, both amounts, the merchant
-  and the fee recipient, which may be whoever submits the settlement. Only the forwarder can
+- **Authorization scope.** The payer signs a nonce binding the total, the fee, the merchant and
+  the fee recipient, which may be whoever submits the settlement. Only the forwarder can
   execute the authorization, and neither the facilitator nor the resource server can move the
   payer's funds other than as the payer signed.
 - **Replay.** ERC-3009 nonces are single-use per `(from, nonce)`. A consumed nonce produces a
-  settlement failure. The commitment includes the chain and the forwarder, so a signature is not
-  valid on another chain or through another forwarder.
+  settlement failure. The commitment's EIP-712 domain includes the chain and the forwarder, so a
+  signature is not valid on another chain or through another forwarder.
 - **Settlement atomicity.** The payer's transfer and both legs happen in one call. If either leg
   fails, the whole transaction reverts and the authorization stays unused.
 - **Forwarder trust.** The authorization lets the contract at `extra.forwarder` take the whole
