@@ -613,6 +613,7 @@ export class x402HTTPResourceServer {
       !paymentPayload ? "Payment required" : undefined,
       extensions,
       transportContext,
+      paymentPayload ?? undefined,
     );
 
     // If no payment provided

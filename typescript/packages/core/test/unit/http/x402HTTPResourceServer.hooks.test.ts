@@ -22,6 +22,8 @@ import {
   ResourceServerExtension,
   SettleResultContext,
   PaymentRequiredContext,
+  SchemeNetworkServer,
+  SchemePaymentRequiredContext,
 } from "../../../src/types";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "../../../src/http";
 
@@ -682,6 +684,61 @@ describe("x402HTTPResourceServer Hooks", () => {
         expect(verifyCtx).toBeDefined();
         expect(verifyCtx!.declaredExtensions).toEqual({ bazaar: { tool: "x" } });
         expect(verifyCtx!.transportContext).toBeDefined();
+      });
+    });
+
+    describe("scheme enrichPaymentRequiredResponse", () => {
+      it("receives the payment payload on a paid request, and none on an unpaid one", async () => {
+        const contexts: SchemePaymentRequiredContext[] = [];
+        (extensionMockScheme as SchemeNetworkServer).enrichPaymentRequiredResponse = async ctx => {
+          contexts.push(ctx);
+        };
+
+        const routes: Record<string, RouteConfig> = {
+          "/api/test": {
+            accepts: {
+              scheme: "exact",
+              payTo: "0xabc",
+              price: "$1.00" as Price,
+              network: "eip155:8453" as Network,
+            },
+          },
+        };
+        const httpServer = new x402HTTPResourceServer(extensionResourceServer, routes);
+
+        const unpaid = await httpServer.processHTTPRequest({
+          adapter: new MockHTTPAdapter(),
+          path: "/api/test",
+          method: "GET",
+        });
+        expect(unpaid.type).toBe("payment-error");
+        expect(contexts).toHaveLength(1);
+        expect(contexts[0].paymentPayload).toBeUndefined();
+
+        const paymentRequired = await extensionResourceServer.createPaymentRequiredResponse(
+          await extensionResourceServer.buildPaymentRequirements({
+            scheme: "exact",
+            payTo: "0xabc",
+            price: "$1.00" as Price,
+            network: "eip155:8453" as Network,
+          }),
+          { url: "/api/test", description: "", mimeType: "" },
+        );
+        const payload = buildPaymentPayload({
+          accepted: paymentRequired.accepts[0],
+          resource: paymentRequired.resource,
+        });
+        contexts.length = 0;
+
+        const paid = await httpServer.processHTTPRequest({
+          adapter: new MockHTTPAdapter({
+            "payment-signature": encodePaymentSignatureHeader(payload),
+          }),
+          path: "/api/test",
+          method: "GET",
+        });
+        expect(paid.type).toBe("payment-verified");
+        expect(contexts[0].paymentPayload).toEqual(payload);
       });
     });
 
